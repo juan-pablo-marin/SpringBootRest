@@ -31,6 +31,13 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.NoSuchAlgorithmException;
+import java.security.interfaces.RSAPublicKey;
 
 @Configuration
 @EnableWebSecurity
@@ -42,6 +49,35 @@ public class SecurityConfig {
 
     @Autowired
     private PasswordEncoder passwordEncoder;
+
+    private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
+
+    private KeyPair keyPair;
+
+    /**
+     * RSA key pair used to sign and verify JWTs.
+     * Uses the keys configured in rsa.public-key / rsa.private-key (for example
+     * RSA_PUBLICKEY=file:/keys/pub.pem). When they are not configured, a key pair
+     * is generated at startup so no private key ever has to live in the repository.
+     * Generated keys change on every restart, which invalidates issued tokens.
+     */
+    private synchronized KeyPair keyPair() {
+        if (keyPair == null) {
+            if (rsaKeysConfig.publicKey() != null && rsaKeysConfig.privateKey() != null) {
+                keyPair = new KeyPair(rsaKeysConfig.publicKey(), rsaKeysConfig.privateKey());
+            } else {
+                try {
+                    KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+                    generator.initialize(2048);
+                    keyPair = generator.generateKeyPair();
+                    log.warn("No RSA keys configured: generated an ephemeral key pair. Tokens will not survive a restart.");
+                } catch (NoSuchAlgorithmException e) {
+                    throw new IllegalStateException("RSA is not available", e);
+                }
+            }
+        }
+        return keyPair;
+    }
 
 
 
@@ -98,14 +134,14 @@ public class SecurityConfig {
     // Decodificar y validar tokens JWT entrantes ( Usan la clave publica)
     @Bean
     JwtDecoder jwtDecoder(){
-        return NimbusJwtDecoder.withPublicKey(rsaKeysConfig.publicKey()).build();
+        return NimbusJwtDecoder.withPublicKey((RSAPublicKey) keyPair().getPublic()).build();
     }
 
 
     // Genera y Firma los tokens JWT Salientes (clave privada y publica)
     @Bean
     JwtEncoder jwtEncoder (){
-        JWK jwk = new RSAKey.Builder(rsaKeysConfig.publicKey()).privateKey(rsaKeysConfig.privateKey()).build();
+        JWK jwk = new RSAKey.Builder((RSAPublicKey) keyPair().getPublic()).privateKey(keyPair().getPrivate()).build();
         JWKSource<SecurityContext> jwkSource = new ImmutableJWKSet<>(new JWKSet(jwk));
         return  new NimbusJwtEncoder(jwkSource);
     }
